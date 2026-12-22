@@ -1,6 +1,7 @@
 package mtgmcp;
 
 import forge.LobbyPlayer;
+import forge.card.MagicColor;
 import forge.deck.CardPool;
 import forge.game.GameEntityView;
 import forge.game.GameView;
@@ -13,6 +14,7 @@ import forge.game.spellability.SpellAbilityView;
 import forge.game.spellability.StackItemView;
 import forge.game.zone.ZoneType;
 import forge.gamemodes.net.NetworkGuiGame;
+import forge.gamemodes.match.Selection;
 import forge.gui.interfaces.IGuiGame;
 import forge.interfaces.IGameController;
 import forge.item.PaperCard;
@@ -50,6 +52,7 @@ final class ClaudeGuiGame extends NetworkGuiGame {
     private String label1 = "", label2 = "";
     private boolean enable1, enable2;
     private final List<CardView> selectables = new ArrayList<>();
+    private boolean manaPoolShown;
     private long promptVersion, consumedVersion, lastChange;
     /** Prompt version just before the last click of an answer; prompts up to it are stale. */
     private long lastClickVersion;
@@ -220,7 +223,9 @@ final class ClaudeGuiGame extends NetworkGuiGame {
         } else {
             how.append("'card <id>' clicks a card (cast/play from hand, activate on battlefield, or pick a target). ");
         }
-        how.append("'player <index>' picks a player as shown in forge_state. Several actions: separate with ';'.");
+        how.append("'player <index>' picks a player as shown in forge_state. ");
+        if (manaPoolShown) how.append("'mana <W|U|B|R|G|C>' spends one mana already in your pool. ");
+        how.append("Several actions: separate with ';'.");
         String text = promptText;
         GameView gv = getGameView();
         if (gv != null) text = "[" + Render.phaseLine(gv, me) + "]\n" + text;
@@ -267,6 +272,17 @@ final class ClaudeGuiGame extends NetworkGuiGame {
                         if (c == null) throw new IllegalArgumentException("No visible card with id " + w[i] + ".");
                         actions.add(() -> controller.selectCard(c, null, null));
                     }
+                }
+                case "mana" -> {
+                    if (!manaPoolShown || w.length != 2 || w[1].length() != 1) {
+                        throw new IllegalArgumentException("Use mana <W|U|B|R|G|C> during a payment prompt.");
+                    }
+                    char symbol = Character.toUpperCase(w[1].charAt(0));
+                    if ("WUBRGC".indexOf(symbol) < 0) {
+                        throw new IllegalArgumentException("Unknown mana color " + symbol + ".");
+                    }
+                    byte mana = MagicColor.fromName(symbol);
+                    actions.add(() -> controller.useMana(mana));
                 }
                 case "player" -> {
                     PlayerView p = findPlayer(w.length > 1 ? w[1] : "");
@@ -627,17 +643,18 @@ final class ClaudeGuiGame extends NetworkGuiGame {
     }
 
     @Override
-    public synchronized void setSelectables(Iterable<CardView> cards, int min, int max) {
-        super.setSelectables(cards, min, max);
+    public synchronized void setSelection(Selection selection) {
+        super.setSelection(selection);
         selectables.clear();
-        if (cards != null) cards.forEach(selectables::add);
-        promptChanged();
-    }
-
-    @Override
-    public synchronized void clearSelectables() {
-        super.clearSelectables();
-        selectables.clear();
+        if (selection != null) {
+            var offered = new LinkedHashMap<Integer, CardView>();
+            selection.cards().forEach(card -> offered.put(card.getId(), card));
+            selection.actionable().forEach(card -> offered.put(card.getId(), card));
+            for (var target : selection.targets()) {
+                if (target instanceof CardView card) offered.put(card.getId(), card);
+            }
+            selectables.addAll(offered.values());
+        }
         promptChanged();
     }
 
@@ -708,8 +725,18 @@ final class ClaudeGuiGame extends NetworkGuiGame {
     @Override public void updatePlayerControl() { }
     @Override public void enableOverlay() { }
     @Override public void disableOverlay() { }
-    @Override public void showManaPool(PlayerView player) { }
-    @Override public void hideManaPool(PlayerView player) { }
+    @Override public synchronized void showManaPool(PlayerView player) {
+        if (me != null && me.equals(player)) {
+            manaPoolShown = true;
+            promptChanged();
+        }
+    }
+    @Override public synchronized void hideManaPool(PlayerView player) {
+        if (me != null && me.equals(player)) {
+            manaPoolShown = false;
+            promptChanged();
+        }
+    }
     @Override public void updateStack() { }
     @Override public void updateZones(Iterable<PlayerZoneUpdate> zonesToUpdate) { }
     @Override public void updateCards(Iterable<CardView> cards) { }
@@ -721,15 +748,17 @@ final class ClaudeGuiGame extends NetworkGuiGame {
     @Override public synchronized void showErrorDialog(String message, String title) { notices.add("ERROR " + title + ": " + message); }
     @Override
     public synchronized <T> void reveal(String message, List<T> items) {
-        notices.add("REVEALED — " + message + ": " + String.join("; ", describeAll(items, null)));
+        notices.add("REVEALED â€” " + message + ": " + String.join("; ", describeAll(items, null)));
     }
 
     @Override
-    public void updateRevealedCards(TrackableCollection<CardView> collection) {
-        super.updateRevealedCards(collection);
-        if (collection == null || collection.isEmpty()) return;
+    public void showRevealedCards(Iterable<CardView> collection) {
+        if (collection == null) return;
+        var cards = new ArrayList<CardView>();
+        collection.forEach(cards::add);
+        if (cards.isEmpty()) return;
         synchronized (this) {
-            notices.add("REVEALED: " + String.join("; ", describeAll(collection, null)));
+            notices.add("REVEALED: " + String.join("; ", describeAll(cards, null)));
         }
     }
 

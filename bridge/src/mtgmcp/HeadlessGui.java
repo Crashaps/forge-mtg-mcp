@@ -37,6 +37,7 @@ final class HeadlessGui implements IGuiBase {
     @Override public boolean isRunningOnDesktop() { return true; }
     @Override public boolean isLibgdxPort() { return false; }
     @Override public String getCurrentVersion() { return BuildInfo.getVersionString(); }
+    @Override public String getUserAgent() { return "Forge-MCP"; }
 
     @Override public void invokeInEdtNow(Runnable r) { if (isGuiThread()) r.run(); else invokeInEdtAndWait(r); }
     @Override public void invokeInEdtLater(Runnable r) { edt.execute(r); }
@@ -53,7 +54,7 @@ final class HeadlessGui implements IGuiBase {
     @Override public void runBackgroundTask(String message, Runnable task) { new Thread(task, "bg-" + message).start(); }
     @Override public boolean isGuiThread() { return Thread.currentThread() == guiThread; }
 
-    @Override public String getAssetsDir() { return ""; }
+    @Override public String getAssetsDir() { return ForgeRuntime.profile() + File.separator; }
     @Override public ImageFetcher getImageFetcher() { return null; }
     @Override public ISkinImage getSkinIcon(FSkinProp skinProp) { return null; }
     @Override public ISkinImage getUnskinnedIcon(String path) { return null; }
@@ -99,4 +100,6 @@ final class HeadlessGui implements IGuiBase {
     @Override public HostedMatch hostMatch() { return new HostedMatch(); }
     @Override public UpnpServiceConfiguration getUpnpPlatformService() { return new DefaultUpnpServiceConfiguration(); }
     @Override public boolean hasNetGame() { return true; }
+
+    void close() { edt.shutdownNow(); }
 }

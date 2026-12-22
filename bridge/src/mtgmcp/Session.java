@@ -1,8 +1,6 @@
 package mtgmcp;
 
-import forge.StaticData;
 import forge.deck.Deck;
-import forge.deck.io.DeckSerializer;
 import forge.game.GameView;
 import forge.game.card.CardView;
 import forge.gamemodes.match.GameLobby.GameLobbyData;
@@ -12,24 +10,16 @@ import forge.gamemodes.net.client.ClientGameLobby;
 import forge.gamemodes.net.client.FGameClient;
 import forge.gamemodes.net.event.MessageEvent;
 import forge.gamemodes.net.event.UpdateLobbyPlayerEvent;
-import forge.gui.GuiBase;
 import forge.interfaces.ILobbyListener;
-import forge.localinstance.properties.ForgePreferences.FPref;
-import forge.model.FModel;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 /** One connection to a Forge host, and the state the MCP tools read from it. */
 final class Session {
-    // run-mcp.sh sets FORGE_DECKS from %APPDATA% on WSL; ~/.forge/decks is Forge's folder on Linux
-    static final File DECKS = new File(System.getenv().getOrDefault("FORGE_DECKS",
-            System.getProperty("user.home") + "/.forge/decks"));
-
-    private static boolean initialized;
-
     private FGameClient client;
     private ClaudeGuiGame gui;
     private String name;
@@ -39,20 +29,8 @@ final class Session {
     private int logSeen;
     private final List<String> chat = new ArrayList<>();
 
-    static synchronized void initForge() {
-        if (initialized) return;
-        GuiBase.setInterface(new HeadlessGui());
-        FModel.initialize(null, prefs -> {
-            prefs.setPref(FPref.UI_LANGUAGE, "en-US");
-            prefs.setPref(FPref.ENFORCE_DECK_LEGALITY, false);
-            return null;
-        });
-        initialized = true;
-        Log.info("Forge ready: " + StaticData.instance().getCommonCards().getUniqueCards().size() + " cards");
-    }
-
     static String listDecks(String format) {
-        File dir = new File(DECKS, format);
+        File dir = ForgeRuntime.decks().resolve(format).toFile();
         String[] names = dir.list((d, n) -> n.endsWith(".dck"));
         if (names == null) return "No deck folder at " + dir;
         Arrays.sort(names);
@@ -61,37 +39,53 @@ final class Session {
 
     static Deck loadDeck(String path) {
         File f = new File(path);
+        if (path.startsWith("precon/")) {
+            try { f = Decks.locate(path).toFile(); }
+            catch (IOException e) { throw new IllegalArgumentException(e.getMessage(), e); }
+        }
         if (!f.isAbsolute()) {
-            f = new File(DECKS, path.contains("/") ? path : "commander/" + path);
+            f = ForgeRuntime.decks().resolve(path.contains("/") || path.contains("\\") ? path : "commander/" + path).toFile();
         }
         if (!f.getName().endsWith(".dck")) f = new File(f.getPath() + ".dck");
         if (!f.isFile()) throw new IllegalArgumentException("No deck file " + f);
-        Deck d = DeckSerializer.fromFile(f);
-        if (d == null) throw new IllegalArgumentException("Forge could not read " + f);
-        return d;
+        try {
+            Deck d = Decks.loadDeck(f.toPath());
+            if (d == null) throw new IllegalArgumentException("Forge could not read " + f);
+            return d;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Forge could not read " + f + ": " + e.getMessage(), e);
+        }
     }
 
     synchronized String connect(String host, int port, String playerName, String deckPath) {
-        initForge();
+        ForgeRuntime.initForge();
         if (client != null) return "Already connected. Disconnect first.";
         deck = loadDeck(deckPath);
         name = playerName;
-        gui = new ClaudeGuiGame();
-        client = new FGameClient(playerName, gui, host, port);
+        ClaudeGuiGame connectionGui = new ClaudeGuiGame();
+        FGameClient connection = new FGameClient(playerName, connectionGui, host, port);
+        gui = connectionGui;
+        client = connection;
         ClientGameLobby lobby = new ClientGameLobby();
-        gui.setClientLobby(lobby);
-        client.addLobbyListener(new ILobbyListener() {
+        connectionGui.setClientLobby(lobby);
+        connection.addLobbyListener(new ILobbyListener() {
             @Override
             public void update(GameLobbyData state, int newSlot) {
                 lobby.setLocalPlayer(newSlot);
                 lobby.setData(state);
-                onLobbyUpdate(lobby, newSlot);
+                onLobbyUpdate(connection, lobby, newSlot);
             }
 
             @Override
             public void message(String source, String message, ChatMessage.MessageType type) {
                 synchronized (Session.this) {
-                    chat.add((source == null ? "(server)" : source) + ": " + message);
+                    if (client != connection) return;
+                    String build = ForgeRuntime.parseBuild(message);
+                    if (build == null) {
+                        chat.add((source == null ? "(server)" : source) + ": " + message);
+                    } else if (ForgeRuntime.differentBuild(build)) {
+                        chat.add("(server) " + source + " uses a different Forge build (" + build + ").");
+                    }
                 }
             }
 
@@ -99,9 +93,9 @@ final class Session {
             public void close() {
                 Log.info("connection closed by host");
                 synchronized (Session.this) {
-                    chat.add("(connection closed by host)");
+                    if (client == connection) chat.add("(connection closed by host)");
                 }
-                gui.abortDialogs();
+                connectionGui.abortDialogs();
             }
 
             @Override
@@ -110,28 +104,51 @@ final class Session {
             }
         });
         try {
-            client.connect();
+            connection.connect();
         } catch (RuntimeException e) {
+            connection.close();
+            connectionGui.abortDialogs();
             client = null;
+            gui = null;
             throw new IllegalStateException("Could not connect to " + host + ":" + port + ": " + e.getMessage(), e);
         }
         return "Connected to " + host + ":" + port + " as " + playerName + " with deck '" + deck.getName()
                 + "'. The deck is sent and marked ready when the host gives a seat. Then call forge_wait.";
     }
 
-    private void onLobbyUpdate(ClientGameLobby lobby, int newSlot) {
+    private void onLobbyUpdate(FGameClient connection, ClientGameLobby lobby, int newSlot) {
+        Deck selected;
+        String playerName;
         synchronized (this) {
-            if (newSlot < 0 || sentDeck) return;
+            if (client != connection || newSlot < 0 || sentDeck) return;
             slot = newSlot;
             sentDeck = true;
+            selected = deck;
+            playerName = name;
         }
         Log.info("seat " + newSlot + " assigned; sending deck and ready");
-        UpdateLobbyPlayerEvent deckEvent = UpdateLobbyPlayerEvent.deckUpdate(deck);
+        UpdateLobbyPlayerEvent deckEvent = UpdateLobbyPlayerEvent.deckUpdate(selected);
         UpdateLobbyPlayerEvent readyEvent = UpdateLobbyPlayerEvent.isReadyUpdate(true);
         lobby.applyToSlot(newSlot, deckEvent);
         lobby.applyToSlot(newSlot, readyEvent);
-        client.send(deckEvent);
-        client.send(readyEvent);
+        String buildMessage = ForgeRuntime.buildMessage();
+        if (buildMessage != null) connection.send(new MessageEvent(playerName, buildMessage));
+        connection.send(deckEvent);
+        connection.send(readyEvent);
+    }
+
+    synchronized void close() {
+        if (client != null) {
+            client.close();
+            client = null;
+        }
+        if (gui != null) {
+            gui.abortDialogs();
+            gui = null;
+        }
+        sentDeck = false;
+        slot = -1;
+        logSeen = 0;
     }
 
     private ClaudeGuiGame requireGui() {
@@ -224,15 +241,7 @@ final class Session {
             case "concede" -> g.forfeit();
             case "next_game" -> g.nextGame(NextGameDecision.CONTINUE);
             case "quit" -> g.nextGame(NextGameDecision.QUIT);
-            case "disconnect" -> {
-                client.close();
-                g.abortDialogs();
-                client = null;
-                gui = null;
-                sentDeck = false;
-                slot = -1;
-                logSeen = 0;
-            }
+            case "disconnect" -> close();
             default -> throw new IllegalArgumentException("Unknown action " + action);
         }
         return "Done: " + action;
