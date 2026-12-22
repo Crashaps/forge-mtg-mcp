@@ -15,11 +15,12 @@ import forge.gamemodes.net.server.ServerGameLobby;
 public final class TestHost {
     public static void main(String[] args) throws Exception {
         int port = Integer.parseInt(args[0]);
-        Session.initForge();
+        ForgeRuntime.initForge();
         boolean twoClients = "-".equals(args[1]);
         Deck aiDeck = twoClients ? null : Session.loadDeck(args[1]);
 
         FServerManager server = FServerManager.getInstance();
+        forge.model.FModel.getNetPreferences().setPref(forge.localinstance.properties.ForgeNetPreferences.FNetPref.UPnP, "NEVER");
         server.startServer(port);
         ServerGameLobby lobby = new ServerGameLobby();
         server.setLobby(lobby);

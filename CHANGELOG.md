@@ -3,6 +3,36 @@
 The client compiles against one Forge build and must match the host's build. Each entry names the
 Forge build, its commit, and what the client had to change for it.
 
+## Passive solo observation
+
+Verified with installed NeoForge 1.0.59 / Forge 2.0.17-SNAPSHOT. The small source overlay
+preserves the original neo.jar and uses a HandLog hook proved byte-identical before modification.
+PowerShell build/install scripts pin compatibility, back up configuration, and support removal.
+
+Adds `forge_watch_sessions` and `forge_watch` for local human-versus-AI games with the NeoForge
+solo observer enabled. The read-only file consumer uses strict versioned DTO validation, bounded
+event pages, independent cursors, gap reporting, heartbeat staleness and cancellable waits. It
+never joins a network lobby or submits game input. Bot hands and library identities remain hidden;
+replay tools retain their separate recorded-data semantics. Existing network tools are unchanged.
+
+## Fork integration for NeoForge 1.0.58 / Forge 2.0.17-SNAPSHOT
+
+The fork adds native Windows build/run scripts, portable split-jar loading, and an isolated headless
+profile. Modern selection and reveal callbacks replace the removed `setSelectables`,
+`clearSelectables` and `updateRevealedCards` APIs. The headless interface supplies `getUserAgent`.
+Pool mana can be selected with `mana W`, `mana U`, `mana B`, `mana R`, `mana G` or `mana C` during
+a payment prompt. NeoForge fingerprint exchange is optional when running generic Forge.
+
+The nine gameplay tools are joined by card search, Commander deck read/preview/save, and replay
+discovery/overview/read. Original `forge_decks` calls retain their text output. Optional scoped
+discovery and the new tools return structured data with JSON text. Saves validate exact printings,
+retain untouched deck text, check revisions and keep recovery copies. Replay decoding uses a child
+JVM and reports byte/event coverage, global turns and the selected runtime identity.
+
+This source targets the newer Forge API. The historical 2.0.16 build below requires its older
+callbacks and has not been certified with this source. Linux/WSL scripts retain the supported
+installation/classpath layouts, with platform execution reported separately from the Windows checks.
+
 ## Forge 2.0.16-SNAPSHOT, build 2026-10-15 (commit `0b0f7ec`)
 
 705 Forge commits after the 2.0.15 build. The ones that touch the client are in `IGuiGame`,

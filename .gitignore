@@ -1,3 +1,6 @@
 .tools/
 build/
 .claude/
+.omx/
+__pycache__/
+*.pyc

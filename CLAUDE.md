@@ -7,11 +7,23 @@ window on Windows; this repo's MCP server (`forge`, see `.mcp.json`) joins it as
 
 - `bridge/src/mtgmcp/` — Java. `McpServer` (stdio JSON-RPC) → `Session` (one connection) → `ClaudeGuiGame`
   (the client's `IGuiGame`: every Forge question becomes a `Decision`) → `Render` (text board).
+- `ForgeRuntime` owns the installation and isolated headless profile. `Decks`, `DeckDocument` and
+  `CommanderDecks` implement catalog lookup, text-preserving edits and validated saves. `Replays`
+  starts `ReplayExport` in a separate Java process for recorded games.
 - The client loads the Forge jar at run time, so it must be the **same Forge build** as the host.
   Forge sends serialized Java objects; a different build can fail.
-- Hidden cards are filtered with Forge's own `mayView` rule. Never print a card that rule hides.
+- Live hidden cards are filtered with Forge's own `mayView` rule. Never expose those cards through
+  live game tools. Replay tools label recorded data, which may include hand and library names.
+- `LiveObserver` reads immutable, perspective-filtered solo observations from `FORGE_DATA/live-observer`
+  (override `forge.mcp.observer` / `FORGE_OBSERVER_DIR`). It bypasses `Session`, `ClaudeGuiGame` and
+  `Render`; never use network join/wait/action tools to watch solo.
 
 ## Setup and update
+
+See `README.md` for native Windows PowerShell 7 setup, configurable installation paths, the deck
+tools and replay tools. The fork targets the NeoForge 1.0.58 engine API and the solo observer is
+verified with the installed 1.0.59 build. Build-specific
+changes and older-build verification limits are in `CHANGELOG.md`.
 
 ```
 scripts/bootstrap.sh    # project-local JDK 17 + Gson in .tools/ (never the system Java)
@@ -39,3 +51,13 @@ Logs go to `build/`.
 
 Prompt answers: `ok`, `cancel`, `undo` (required when cancel means Undo), `card <id>`, `player <index>`, joined with `;`. On a mana payment prompt,
 `ok` is Forge's auto-pay. Attackers and blockers: click creatures with `card <id>`, then `ok`.
+
+## Watching solo
+
+Use `forge_watch_sessions` then `forge_watch(session_id)`. Omit `after_seq` for the latest snapshot;
+continue with `after_seq=next_seq` for independent event pages and optional waits up to 20 seconds.
+The snapshot is current at `snapshot_seq`, even if `more` event pages remain. Respect `gap`,
+`first_available_seq`, `stale`, lifecycle status and `capture_error`; none grants control of the game.
+Rules for visible cards are included in the snapshot. `forge_card` requires the network session.
+Bot hands and library identities remain hidden after game end. Reader regressions run through
+`tests/test_observer.py` using isolated files and hidden headless stdio processes.
